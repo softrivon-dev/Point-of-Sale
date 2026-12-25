@@ -88,21 +88,23 @@ Choose the receipt and kitchen printers in **Settings** (they are remembered per
 python -m unittest discover -s tests
 ```
 
-## Windows .exe packaging with PyInstaller
+## Windows .exe
 
-Install PyInstaller:
-
-```bash
-pip install pyinstaller
-```
-
-Create a PyInstaller spec or run directly:
+GitHub builds it: **Actions → Build Windows app → Run workflow**, then download `Restaurant-POS-Windows` from the finished run. To build on your own Windows computer:
 
 ```bash
-pyinstaller --noconsole --onefile --icon=pos/assets/logo.ico pos/main.py
+pip install -r requirements.txt pyinstaller
+pyinstaller --noconfirm --noconsole --onefile --name Restaurant-POS --collect-submodules mysql.connector --collect-data mysql.connector main.py
 ```
 
-If the app needs bundled assets or `.env` files, include them in the build and place the `.env` next to the executable or in the working directory.
+On the restaurant's computer:
+
+1. Install MySQL 8 and run `schema.sql`.
+2. Copy the folder somewhere the staff can write to, such as `C:\RestaurantPOS` (not Program Files).
+3. Rename `.env.example` to `.env` and fill in the MySQL login. Use a separate MySQL user, not `root`.
+4. Open `Restaurant-POS.exe` and create the administrator login.
+
+`.env`, `logs/` and `exports/` stay next to the `.exe`.
 
 ## Notes
 

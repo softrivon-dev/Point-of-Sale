@@ -1,12 +1,18 @@
 from __future__ import annotations
 
 import os
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
 from dotenv import load_dotenv, set_key
 
-BASE_DIR = Path(__file__).resolve().parent.parent
+# The packaged .exe unpacks itself to a temporary folder, so .env, logs and slips
+# belong next to the .exe instead.
+if getattr(sys, "frozen", False):
+    BASE_DIR = Path(sys.executable).resolve().parent
+else:
+    BASE_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(BASE_DIR / ".env")
 
 
