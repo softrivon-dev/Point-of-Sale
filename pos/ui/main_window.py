@@ -1,17 +1,27 @@
 from __future__ import annotations
 
-import os
+import logging
 import tkinter as tk
 from datetime import datetime
 from tkinter import messagebox, ttk
 
+from pos.config import get_printers
 from pos.database.connection import get_db_connection
-from pos.services.item_service import delete_item, get_categories, get_items
-from pos.services.order_service import create_order
-from pos.services.print_service import build_slip_lines, generate_pdf_slip
-from pos.ui.item_form import ItemForm
+from pos.services.auth_service import change_password
+from pos.services.item_service import delete_item, get_categories, get_items, parse_amount
+from pos.services.order_service import calculate_totals, create_order, hold_order
+from pos.services.print_service import (
+    COUNTER_SLIP, CUSTOMER_SLIP, KITCHEN_SLIP, build_slip_lines, generate_pdf_slip, print_lines,
+)
 from pos.ui.cart_panel import CartPanel
+from pos.ui.held_orders_window import HeldOrdersWindow
+from pos.ui.item_form import ItemForm
+from pos.ui.password_dialog import PasswordDialog
+from pos.ui.reports_window import ReportsWindow
 from pos.ui.settings_window import SettingsWindow
+from pos.ui.users_window import UsersWindow
+
+logger = logging.getLogger(__name__)
 
 
 class MainWindow(tk.Tk):
@@ -52,18 +62,27 @@ class MainWindow(tk.Tk):
         self.cash_received_var = tk.StringVar(value="0.00")
         ttk.Entry(self.toolbar, textvariable=self.cash_received_var, width=12).pack(side="left", padx=(6, 12))
 
-        self.hold_btn = ttk.Button(self.toolbar, text="Hold Order", command=self.hold_order)
+        # Actions have their own row so no button is cut off on a small screen.
+        actions = ttk.Frame(self, padding=(10, 8, 10, 0))
+        actions.pack(fill="x")
+        self.pay_btn = ttk.Button(actions, text="Pay & Print", command=self.pay_and_print)
+        self.pay_btn.pack(side="left", padx=(8, 2))
+        self.hold_btn = ttk.Button(actions, text="Hold Order", command=self.hold_order)
         self.hold_btn.pack(side="left", padx=2)
-        self.clear_btn = ttk.Button(self.toolbar, text="Clear", command=self.clear_cart)
+        ttk.Button(actions, text="Held Orders", command=self.open_held_orders).pack(side="left", padx=2)
+        self.clear_btn = ttk.Button(actions, text="Clear", command=self.clear_cart)
         self.clear_btn.pack(side="left", padx=2)
-        self.pay_btn = ttk.Button(self.toolbar, text="Pay & Print", command=self.pay_and_print)
-        self.pay_btn.pack(side="left", padx=2)
 
+        ttk.Button(actions, text="My Password", command=self.change_my_password).pack(side="right", padx=2)
         if self.can_manage_items:
-            ttk.Button(self.toolbar, text="Settings", command=self.open_settings).pack(side="right", padx=6)
+            ttk.Button(actions, text="Settings", command=self.open_settings).pack(side="right", padx=2)
+            ttk.Button(actions, text="Sales Report", command=self.open_reports).pack(side="right", padx=2)
+        if user["role"] == "admin":
+            ttk.Button(actions, text="Users", command=self.open_users).pack(side="right", padx=2)
 
+        # Ctrl+L, not Ctrl+C: copying text must never empty the cart.
         self.bind("<Control-h>", lambda event: self.hold_order())
-        self.bind("<Control-c>", lambda event: self.clear_cart())
+        self.bind("<Control-l>", lambda event: self.clear_cart())
         self.bind("<Control-p>", lambda event: self.pay_and_print())
 
         content = ttk.Panedwindow(self, orient="horizontal")
@@ -81,7 +100,9 @@ class MainWindow(tk.Tk):
         search_frame.pack(fill="x", padx=10, pady=(0, 10))
         ttk.Label(search_frame, text="Search").pack(side="left")
         self.search_var = tk.StringVar()
-        ttk.Entry(search_frame, textvariable=self.search_var, width=30).pack(side="left", padx=(6, 10))
+        search_entry = ttk.Entry(search_frame, textvariable=self.search_var, width=30)
+        search_entry.pack(side="left", padx=(6, 10))
+        search_entry.bind("<Return>", lambda event: self.load_items())
         ttk.Button(search_frame, text="Refresh", command=self.refresh_items).pack(side="left")
         if self.can_manage_items:
             ttk.Button(search_frame, text="Add Item", command=self.add_item_dialog).pack(side="right")
@@ -116,11 +137,64 @@ class MainWindow(tk.Tk):
         finally:
             connection.close()
 
+    def _order_info(self) -> dict:
+        return {
+            "order_type": self.order_type_var.get(),
+            "table_no": self.table_var.get().strip()[:20],
+            "customer_name": self.customer_var.get().strip()[:120],
+        }
+
+    def _reset_order(self):
+        """Empty the cart and everything typed for the last customer."""
+
+        self.cart_panel.clear()
+        self.table_var.set("")
+        self.customer_var.set("")
+        self.payment_var.set("cash")
+        self.cash_received_var.set("0.00")
+
     def hold_order(self):
-        messagebox.showinfo("Hold Order", "Order held successfully.")
+        cart = self.cart_panel.get_cart()
+        if not cart:
+            messagebox.showerror("Empty cart", "Add at least one item before holding the order.")
+            return
+        hold_order(self._order_info(), cart, self.user["id"])
+        self._reset_order()
+        messagebox.showinfo("Hold Order", "Order held. Open it again from Held Orders.")
+
+    def open_held_orders(self):
+        if self.cart_panel.get_cart():
+            messagebox.showerror("Cart in use", "Pay, hold or clear the current order first.")
+            return
+        HeldOrdersWindow(self, self.resume_order).grab_set()
+
+    def resume_order(self, held: dict):
+        self._reset_order()
+        self.order_type_var.set(held["order_type"])
+        self.table_var.set(held["table_no"] or "")
+        self.customer_var.set(held["customer_name"] or "")
+        self.cart_panel.set_cart(held["cart"])
+
+    def open_settings(self):
+        SettingsWindow(self, callback=self._reload_company).grab_set()
+
+    def _reload_company(self):
+        self.company = self._load_company_settings()
+
+    def open_reports(self):
+        ReportsWindow(self).grab_set()
+
+    def open_users(self):
+        UsersWindow(self, self.user).grab_set()
+
+    def change_my_password(self):
+        PasswordDialog(
+            self, "My Password", "Choose a new password for your login.",
+            lambda _name, password: change_password(self.user["id"], password),
+        ).grab_set()
 
     def clear_cart(self):
-        self.cart_panel.clear()
+        self._reset_order()
 
     def add_item_dialog(self):
         categories = get_categories()
@@ -205,47 +279,57 @@ class MainWindow(tk.Tk):
             messagebox.showerror("Empty cart", "Add at least one item to the cart before payment.")
             return
 
-        subtotal = sum(float(item["unit_price"]) * int(item["qty"]) for item in cart)
-        tax = sum((float(item["unit_price"]) * int(item["qty"]) * float(item.get("tax_percent", 0)) / 100.0) for item in cart)
-        total = subtotal + tax
-        cash_received = float(self.cash_received_var.get() or 0.00)
-        if self.payment_var.get() == "cash" and cash_received < total:
-            messagebox.showerror("Payment Error", "Cash received is less than the total due.")
+        total = calculate_totals(cart)["total"]
+        payment_method = self.payment_var.get()
+        paid_amount = total
+        if payment_method == "cash":
+            try:
+                paid_amount = parse_amount(self.cash_received_var.get() or 0, "Cash received")
+            except ValueError as exc:
+                messagebox.showerror("Payment Error", str(exc))
+                return
+            if paid_amount < total:
+                messagebox.showerror("Payment Error", "Cash received is less than the total due.")
+                return
+
+        order_payload = {**self._order_info(), "payment_method": payment_method, "paid_amount": paid_amount}
+        try:
+            result = create_order(order_payload, cart, self.user["id"])
+        except Exception as exc:
+            logger.exception("Order could not be saved")
+            messagebox.showerror("Order not saved", f"The order was not saved, please try again.\n\n{exc}")
             return
 
-        order_payload = {
-            "order_type": self.order_type_var.get(),
-            "table_no": self.table_var.get(),
-            "customer_name": self.customer_var.get(),
-            "payment_method": self.payment_var.get(),
-            "paid_amount": cash_received,
-            "discount": 0.0,
-        }
-        result = create_order(order_payload, cart, self.user["id"])
+        order = {**order_payload, **result, "cashier_name": self.user["username"], "items": cart, "created_at": datetime.now()}
+        # The sale is saved: clear the screen first, so a printer problem can't lead to paying twice.
+        self._reset_order()
+        problem, printed = self._print_slips(order)
+        message = f"Order {result['order_number']} paid.\nChange: {result['change_amount']:.2f}"
+        if problem:
+            messagebox.showwarning("Paid, but check the slips", f"{message}\n\n{problem}")
+        elif printed:
+            messagebox.showinfo("Payment complete", f"{message}\nSlips printed.")
+        else:
+            messagebox.showinfo("Payment complete", f"{message}\nSlips saved as PDF. Choose a printer in Settings to print them.")
 
-        order = {
-            "order_number": result["order_number"],
-            "subtotal": result["subtotal"],
-            "tax": result["tax"],
-            "discount": result["discount"],
-            "total": result["total"],
-            "paid_amount": result["paid_amount"],
-            "change_amount": result["change_amount"],
-            "payment_method": self.payment_var.get(),
-            "cashier_name": self.user["username"],
-            "order_type": self.order_type_var.get(),
-            "table_no": self.table_var.get(),
-            "items": cart,
-        }
+    def _print_slips(self, order: dict) -> tuple[str, bool]:
+        """Save every slip as PDF and print it. Returns (problem text, printed)."""
 
-        labels = ["CUSTOMER SLIP", "COUNTER SLIP 2", "KITCHEN SLIP"]
-        generated_files = []
-        for label in labels:
-            pdf_path = generate_pdf_slip(order, self.company, label)
-            generated_files.append(pdf_path)
-
-        messagebox.showinfo("Payment complete", f"Order {result['order_number']} paid successfully.\n{len(generated_files)} slips generated.")
-        self.cart_panel.clear()
+        receipt_printer, kitchen_printer = get_printers()
+        problems = []
+        printed = False
+        for label, printer in (
+            (CUSTOMER_SLIP, receipt_printer), (COUNTER_SLIP, receipt_printer), (KITCHEN_SLIP, kitchen_printer),
+        ):
+            try:
+                generate_pdf_slip(order, self.company, label)
+                if printer:
+                    print_lines(build_slip_lines(self.company, order, label), printer, f"{label} {order['order_number']}")
+                    printed = True
+            except Exception as exc:
+                logger.exception("%s for %s failed", label, order["order_number"])
+                problems.append(f"{label.capitalize()}: {exc}")
+        return "\n".join(problems), printed
 
 
 if __name__ == "__main__":

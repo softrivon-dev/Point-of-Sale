@@ -3,7 +3,10 @@ from __future__ import annotations
 import tkinter as tk
 from tkinter import messagebox, ttk
 
-from pos.services.auth_service import authenticate_user
+from mysql.connector import Error as DatabaseError
+
+from pos.services.auth_service import authenticate_user, change_password, create_user, has_users
+from pos.ui.password_dialog import PasswordDialog
 
 
 class LoginWindow(tk.Tk):
@@ -39,6 +42,30 @@ class LoginWindow(tk.Tk):
 
         self.bind("<Return>", lambda event: self.handle_login())
         username_entry.focus_set()
+        self.after(100, self.first_run_setup)
+
+    def first_run_setup(self):
+        """On a new database, let the owner choose the administrator login."""
+
+        try:
+            if has_users():
+                return
+        except DatabaseError as exc:
+            messagebox.showerror("Database problem", f"The database is not ready. Follow the setup steps in README.md.\n\n{exc}")
+            return
+        PasswordDialog(
+            self, "Create Administrator", "Welcome! Choose the administrator's username and password.",
+            lambda name, password: create_user(name, password, "admin"), ask_username=True,
+        ).grab_set()
+
+    def _replace_password(self, user: dict) -> bool:
+        dialog = PasswordDialog(
+            self, "Change Password", "This login still has the old public password. Choose a new one to continue.",
+            lambda _name, password: change_password(user["id"], password),
+        )
+        dialog.grab_set()
+        self.wait_window(dialog)
+        return dialog.saved
 
     def handle_login(self):
         username = self.username_var.get().strip()
@@ -47,9 +74,16 @@ class LoginWindow(tk.Tk):
             messagebox.showerror("Input required", "Please enter both username and password.")
             return
 
-        user = authenticate_user(username, password)
+        try:
+            user = authenticate_user(username, password)
+        except DatabaseError as exc:
+            messagebox.showerror("Database problem", f"The database could not be reached. Check that MySQL is running and the .env file is right.\n\n{exc}")
+            return
         if user is None:
             messagebox.showerror("Login failed", "Invalid username/password or inactive account.")
+            return
+
+        if user.pop("must_change_password", False) and not self._replace_password(user):
             return
 
         if self.on_success:

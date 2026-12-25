@@ -1,11 +1,33 @@
 from __future__ import annotations
 
 import logging
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any, Optional
 
 from pos.database.connection import get_db_connection
 
 logger = logging.getLogger(__name__)
+
+
+def parse_amount(text: Any, label: str, maximum: str = "99999999.99") -> Decimal:
+    """Read a number typed by the user; raise ValueError with a clear message."""
+
+    try:
+        value = Decimal(str(text).strip().replace(",", ""))
+    except InvalidOperation:
+        value = Decimal("NaN")
+    if not value.is_finite():
+        raise ValueError(f"{label} must be a number, for example 250 or 99.50.")
+    if value < 0 or value > Decimal(maximum):
+        raise ValueError(f"{label} must be between 0 and {maximum}.")
+    return value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
+def _validated(item_data: dict[str, Any]) -> tuple[Decimal, Decimal]:
+    return (
+        parse_amount(item_data["price"], "Price"),
+        parse_amount(item_data.get("tax_percent") or 0, "Tax %", "100"),
+    )
 
 
 def get_categories() -> list[dict[str, Any]]:
@@ -62,6 +84,8 @@ def get_item_by_id(item_id: int) -> Optional[dict[str, Any]]:
 def add_item(item_data: dict[str, Any]) -> int:
     """Insert a new item and return the new id."""
 
+    price, tax_percent = _validated(item_data)
+
     connection = get_db_connection()
     try:
         cursor = connection.cursor()
@@ -70,8 +94,8 @@ def add_item(item_data: dict[str, Any]) -> int:
             (
                 item_data["name"],
                 item_data["category_id"],
-                item_data["price"],
-                item_data.get("tax_percent", 0),
+                price,
+                tax_percent,
                 item_data.get("image_path"),
                 1,
             ),
@@ -88,6 +112,8 @@ def add_item(item_data: dict[str, Any]) -> int:
 def update_item(item_id: int, item_data: dict[str, Any]) -> None:
     """Update item fields."""
 
+    price, tax_percent = _validated(item_data)
+
     connection = get_db_connection()
     try:
         cursor = connection.cursor()
@@ -96,8 +122,8 @@ def update_item(item_id: int, item_data: dict[str, Any]) -> None:
             (
                 item_data["name"],
                 item_data["category_id"],
-                item_data["price"],
-                item_data.get("tax_percent", 0),
+                price,
+                tax_percent,
                 item_data.get("image_path"),
                 item_id,
             ),

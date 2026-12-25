@@ -1,3 +1,5 @@
+-- Safe to run more than once: it adds what is missing and never changes your
+-- existing menu, users, passwords, company details or sales.
 CREATE DATABASE IF NOT EXISTS pos_db CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 USE pos_db;
 
@@ -28,6 +30,7 @@ CREATE TABLE IF NOT EXISTS items (
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     CONSTRAINT fk_items_category FOREIGN KEY (category_id) REFERENCES categories(id) ON DELETE RESTRICT,
+    INDEX idx_items_name (name),
     INDEX idx_items_category (category_id),
     INDEX idx_items_active (is_active)
 );
@@ -67,6 +70,26 @@ CREATE TABLE IF NOT EXISTS order_items (
     INDEX idx_order_items_order (order_id)
 );
 
+-- Last order number used each day. The row is locked while an order is saved,
+-- so two tills can never get the same number.
+CREATE TABLE IF NOT EXISTS order_counters (
+    order_day DATE PRIMARY KEY,
+    last_number INT NOT NULL
+);
+
+-- Orders put aside with "Hold Order" until they are resumed or deleted.
+CREATE TABLE IF NOT EXISTS held_orders (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    order_type ENUM('dine-in', 'takeaway', 'delivery') NOT NULL,
+    table_no VARCHAR(20) DEFAULT NULL,
+    customer_name VARCHAR(120) DEFAULT NULL,
+    cart_json JSON NOT NULL,
+    total DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+    cashier_id INT NOT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT fk_held_orders_cashier FOREIGN KEY (cashier_id) REFERENCES users(id) ON DELETE RESTRICT
+);
+
 CREATE TABLE IF NOT EXISTS company_settings (
     id INT PRIMARY KEY DEFAULT 1,
     company_name VARCHAR(150) NOT NULL,
@@ -82,62 +105,38 @@ CREATE TABLE IF NOT EXISTS company_settings (
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 );
 
-INSERT INTO categories (name) VALUES
-    ('Beverages'),
-    ('Meals'),
-    ('Desserts')
-ON DUPLICATE KEY UPDATE name = VALUES(name);
+-- Sample menu, only for a new, empty database.
+INSERT INTO categories (name)
+SELECT s.name FROM (
+    SELECT 'Beverages' AS name UNION ALL SELECT 'Meals' UNION ALL SELECT 'Desserts'
+) AS s
+WHERE NOT EXISTS (SELECT 1 FROM categories);
 
-INSERT INTO items (name, category_id, price, tax_percent, image_path, is_active) VALUES
-    ('Tea', 1, 120.00, 5.00, NULL, 1),
-    ('Coffee', 1, 180.00, 5.00, NULL, 1),
-    ('Burger', 2, 450.00, 10.00, NULL, 1),
-    ('Chicken Rice', 2, 520.00, 10.00, NULL, 1),
-    ('Cake', 3, 250.00, 5.00, NULL, 1)
-ON DUPLICATE KEY UPDATE
-    price = VALUES(price),
-    tax_percent = VALUES(tax_percent),
-    image_path = VALUES(image_path),
-    is_active = VALUES(is_active);
+INSERT INTO items (name, category_id, price, tax_percent)
+SELECT s.name, c.id, s.price, s.tax_percent FROM (
+    SELECT 'Tea' AS name, 'Beverages' AS category, 120.00 AS price, 5.00 AS tax_percent
+    UNION ALL SELECT 'Coffee', 'Beverages', 180.00, 5.00
+    UNION ALL SELECT 'Burger', 'Meals', 450.00, 10.00
+    UNION ALL SELECT 'Chicken Rice', 'Meals', 520.00, 10.00
+    UNION ALL SELECT 'Cake', 'Desserts', 250.00, 5.00
+) AS s
+JOIN categories c ON c.name = s.category
+WHERE NOT EXISTS (SELECT 1 FROM items);
 
-INSERT INTO users (username, password_hash, role, is_active) VALUES
-    ('admin', '$2b$12$CSNT73FfSFjmiKGFBygxT.N94uEVU44jLDfYS4GeQ67W7pHlOdLL6', 'admin', 1)
-ON DUPLICATE KEY UPDATE
-    password_hash = VALUES(password_hash),
-    role = VALUES(role),
-    is_active = VALUES(is_active);
+-- No user is created here: the app asks for the administrator's own username
+-- and password the first time it starts.
 
-INSERT INTO company_settings (
-    id,
-    company_name,
-    logo_path,
-    address,
-    phone,
-    email,
-    tax_number,
-    currency,
-    footer_message,
-    website
-) VALUES (
-    1,
-    'AR Developers Hub',
-    NULL,
-    'Main Market, Lahore, Pakistan',
-    '+92 300 1234567',
-    'hello@ardevhub.com',
-    'NTN-1234567',
-    'PKR',
-    'Thank you for shopping with us!',
-    'www.ardevhub.com'
-) ON DUPLICATE KEY UPDATE
-    company_name = VALUES(company_name),
-    address = VALUES(address),
-    phone = VALUES(phone),
-    email = VALUES(email),
-    tax_number = VALUES(tax_number),
-    currency = VALUES(currency),
-    footer_message = VALUES(footer_message),
-    website = VALUES(website);
+-- Starting company details. The shop fills in its own in Settings.
+INSERT IGNORE INTO company_settings (id, company_name, currency, footer_message, website)
+VALUES (1, 'Softrivon', 'PKR', 'Thank you for shopping with us!', 'softrivon.pages.dev');
 
-CREATE INDEX idx_items_name ON items(name);
-CREATE INDEX idx_categories_name ON categories(name);
+-- Databases made by older versions: replace the old sample details, but only
+-- where they were never edited.
+UPDATE company_settings SET
+    address    = IF(address = 'Main Market, Lahore, Pakistan', NULL, address),
+    phone      = IF(phone = '+92 300 1234567', NULL, phone),
+    email      = IF(email = 'hello@ardevhub.com', NULL, email),
+    tax_number = IF(tax_number = 'NTN-1234567', NULL, tax_number),
+    website    = IF(website = 'www.ardevhub.com', 'softrivon.pages.dev', website),
+    company_name = 'Softrivon'
+WHERE company_name = 'AR Developers Hub';

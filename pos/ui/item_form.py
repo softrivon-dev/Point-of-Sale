@@ -5,7 +5,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 from typing import Any, Optional
 
-from pos.services.item_service import add_item, update_item
+from pos.services.item_service import add_item, parse_amount, update_item
 
 
 class ItemForm(tk.Toplevel):
@@ -13,8 +13,8 @@ class ItemForm(tk.Toplevel):
 
     def __init__(self, parent: tk.Misc, categories: list[dict[str, Any]], item: Optional[dict[str, Any]] = None, callback=None):
         super().__init__(parent)
+        self.transient(parent)  # always in front of the window that opened it
         self.title("Add Item" if item is None else "Edit Item")
-        self.geometry("430x420")
         self.parent = parent
         self.categories = categories
         self.callback = callback
@@ -45,7 +45,7 @@ class ItemForm(tk.Toplevel):
         ttk.Button(self, text="Browse", command=self.choose_file).grid(row=4, column=2, padx=8, pady=8)
 
         save_button = ttk.Button(self, text="Save", command=self.save_item)
-        save_button.grid(row=5, column=1, sticky="e", padx=12, pady=(18, 0))
+        save_button.grid(row=5, column=1, sticky="e", padx=12, pady=18)
 
         if item:
             self.name_var.set(item.get("name", ""))
@@ -69,10 +69,10 @@ class ItemForm(tk.Toplevel):
             return
 
         try:
-            price_value = float(price)
-            tax_value = float(tax_percent or 0)
-        except ValueError:
-            messagebox.showerror("Validation error", "Price and tax must be numeric values.")
+            price_value = parse_amount(price, "Price")
+            tax_value = parse_amount(tax_percent or 0, "Tax %", "100")
+        except ValueError as exc:
+            messagebox.showerror("Validation error", str(exc), parent=self)
             return
 
         category_id = next((c["id"] for c in self.categories if c["name"] == category_name), None)
@@ -93,9 +93,9 @@ class ItemForm(tk.Toplevel):
                 update_item(self.item["id"], item_data)
             else:
                 add_item(item_data)
-            messagebox.showinfo("Saved", "Item saved successfully.")
+            messagebox.showinfo("Saved", "Item saved successfully.", parent=self)
             if self.callback:
                 self.callback()
             self.destroy()
         except Exception as exc:  # pragma: no cover
-            messagebox.showerror("Save error", f"Unable to save item: {exc}")
+            messagebox.showerror("Save error", f"Unable to save item: {exc}", parent=self)
