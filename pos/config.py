@@ -1,12 +1,18 @@
 from __future__ import annotations
 
 import os
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from dotenv import load_dotenv
+from dotenv import load_dotenv, set_key
 
-BASE_DIR = Path(__file__).resolve().parent.parent
+# The packaged .exe unpacks itself to a temporary folder, so .env, logs and slips
+# belong next to the .exe instead.
+if getattr(sys, "frozen", False):
+    BASE_DIR = Path(sys.executable).resolve().parent
+else:
+    BASE_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(BASE_DIR / ".env")
 
 
@@ -20,6 +26,9 @@ class Settings:
     db_password: str = os.getenv("DB_PASSWORD", "")
     db_name: str = os.getenv("DB_NAME", "pos_db")
     log_path: str = os.getenv("APP_LOG_PATH", str(BASE_DIR / "logs" / "pos_app.log"))
+    export_dir: str = os.getenv("EXPORT_DIR", str(BASE_DIR / "exports"))
+    # Credit line at the bottom of customer slips. Leave empty to hide it.
+    powered_by: str = os.getenv("POWERED_BY", "Softrivon")
 
     @property
     def mysql_config(self) -> dict:
@@ -35,3 +44,20 @@ class Settings:
 
 
 settings = Settings()
+
+
+def get_printers() -> tuple[str, str]:
+    """Receipt and kitchen printer names for this computer (empty = not set)."""
+
+    receipt = os.getenv("RECEIPT_PRINTER", "").strip()
+    return receipt, os.getenv("KITCHEN_PRINTER", "").strip() or receipt
+
+
+def save_printers(receipt: str, kitchen: str) -> None:
+    """Remember this computer's printers in its .env file."""
+
+    env_file = BASE_DIR / ".env"
+    env_file.touch(exist_ok=True)
+    for key, value in (("RECEIPT_PRINTER", receipt), ("KITCHEN_PRINTER", kitchen)):
+        set_key(str(env_file), key, value)
+        os.environ[key] = value

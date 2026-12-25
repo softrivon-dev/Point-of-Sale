@@ -3,6 +3,8 @@ from __future__ import annotations
 import tkinter as tk
 from tkinter import ttk
 
+from pos.services.order_service import calculate_totals
+
 
 class CartPanel(ttk.Frame):
     """Panel showing the current sales cart."""
@@ -45,19 +47,37 @@ class CartPanel(ttk.Frame):
         ttk.Label(totals, textvariable=self.total_var, font=("Segoe UI", 11, "bold")).grid(row=3, column=1, sticky="w", padx=(8, 0))
 
     def set_cart(self, cart_items: list[dict]):
+        selected = self.tree.selection()
         self.cart = cart_items
         self.tree.delete(*self.tree.get_children())
         for item in cart_items:
-            self.tree.insert("", "end", values=(item["item_name"], item["qty"], f"{float(item['unit_price']):.2f}", f"{float(item['line_total']):.2f}"))
+            self.tree.insert(
+                "", "end", iid=str(item["item_id"]),
+                values=(item["item_name"], item["qty"], f"{float(item['unit_price']):.2f}", f"{float(item['line_total']):.2f}"),
+            )
+        # keep the same row selected so + / - can be pressed repeatedly
+        self.tree.selection_set([iid for iid in selected if self.tree.exists(iid)])
         self.update_totals()
 
+    def _change_qty(self, entry: dict, change: int):
+        entry["qty"] += change
+        entry["line_total"] = float(entry["qty"]) * float(entry["unit_price"])
+        if entry["qty"] < 1:
+            self.cart.remove(entry)
+        self.set_cart(self.cart)
+
+    def _selected_entry(self) -> dict | None:
+        selected = self.tree.selection()
+        if not selected:
+            return None
+        return next((entry for entry in self.cart if str(entry["item_id"]) == selected[0]), None)
+
     def add_item(self, item_data: dict):
+        """Add one of a menu item (a row from the items table)."""
+
         for entry in self.cart:
-            if entry["item_id"] == item_data["item_id"]:
-                entry["qty"] += 1
-                entry["line_total"] = float(entry["qty"]) * float(entry["unit_price"])
-                entry["notes"] = entry.get("notes", "")
-                self.set_cart(self.cart)
+            if entry["item_id"] == item_data["id"]:
+                self._change_qty(entry, 1)
                 return
 
         self.cart.append({
@@ -72,54 +92,29 @@ class CartPanel(ttk.Frame):
         self.set_cart(self.cart)
 
     def increase_qty(self):
-        selected = self.tree.selection()
-        if not selected:
-            return
-        item_name = self.tree.item(selected[0], "values")[0]
-        for entry in self.cart:
-            if entry["item_name"] == item_name:
-                entry["qty"] += 1
-                entry["line_total"] = float(entry["qty"]) * float(entry["unit_price"])
-                self.set_cart(self.cart)
-                return
+        entry = self._selected_entry()
+        if entry:
+            self._change_qty(entry, 1)
 
     def decrease_qty(self):
-        selected = self.tree.selection()
-        if not selected:
-            return
-        item_name = self.tree.item(selected[0], "values")[0]
-        for entry in self.cart:
-            if entry["item_name"] == item_name:
-                if entry["qty"] > 1:
-                    entry["qty"] -= 1
-                    entry["line_total"] = float(entry["qty"]) * float(entry["unit_price"])
-                else:
-                    self.cart.remove(entry)
-                self.set_cart(self.cart)
-                return
+        entry = self._selected_entry()
+        if entry:
+            self._change_qty(entry, -1)
 
     def remove_selected(self):
-        selected = self.tree.selection()
-        if not selected:
-            return
-        item_name = self.tree.item(selected[0], "values")[0]
-        self.cart = [entry for entry in self.cart if entry["item_name"] != item_name]
-        self.set_cart(self.cart)
+        entry = self._selected_entry()
+        if entry:
+            self.cart.remove(entry)
+            self.set_cart(self.cart)
 
     def update_totals(self):
-        subtotal = 0.0
-        tax = 0.0
-        for item in self.cart:
-            subtotal += float(item["unit_price"]) * int(item["qty"])
-            tax += (float(item["unit_price"]) * int(item["qty"]) * float(item.get("tax_percent", 0)) / 100.0)
-        total = subtotal + tax
-        self.subtotal_var.set(f"{subtotal:.2f}")
-        self.tax_var.set(f"{tax:.2f}")
-        self.discount_var.set("0.00")
-        self.total_var.set(f"{total:.2f}")
+        totals = calculate_totals(self.cart)
+        self.subtotal_var.set(f"{totals['subtotal']:.2f}")
+        self.tax_var.set(f"{totals['tax']:.2f}")
+        self.discount_var.set(f"{totals['discount']:.2f}")
+        self.total_var.set(f"{totals['total']:.2f}")
 
     def clear(self):
-        self.cart = []
         self.set_cart([])
 
     def get_cart(self):

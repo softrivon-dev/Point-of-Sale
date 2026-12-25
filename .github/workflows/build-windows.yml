@@ -1,0 +1,33 @@
+# Builds the Windows program. Start it from the Actions tab.
+name: Build Windows app
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt pyinstaller
+      - run: python -m unittest discover -s tests
+      - run: >
+          pyinstaller --noconfirm --noconsole --onefile --name Restaurant-POS
+          --collect-submodules mysql.connector --collect-data mysql.connector main.py
+      - name: Collect the files a restaurant needs
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory package | Out-Null
+          Copy-Item dist/Restaurant-POS.exe, .env.example, README.md, pos/database/schema.sql package
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Restaurant-POS-Windows
+          path: package/
+          include-hidden-files: true
+          if-no-files-found: error
