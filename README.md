@@ -2,6 +2,8 @@
 
 This project is a pure-Python desktop POS system for a restaurant or retail business. It uses Tkinter for the desktop UI, MySQL for persistent data, bcrypt for password hashing, and ReportLab for receipt PDF generation. The application stores database credentials in a `.env` file rather than in source code.
 
+There is also an **online version** that runs in the browser: see [`web/`](web/README.md).
+
 ## Architecture overview
 
 The application is organized into distinct modules:
